@@ -261,6 +261,10 @@
                 <input type="checkbox" id="maintainLimit">
                 <span>Delete Oldest Listing (Maintain Count)</span>
             </label>
+            <label class="option-group" title="After each confirmed post, opens Edit on that source draft and clicks Done without changing anything so Gameflip does not auto-delete the draft after 30 days.">
+                <input type="checkbox" id="refreshSourceDraft">
+                <span>Refresh Source Draft After Posting (Edit → Done)</span>
+            </label>
         </div>
         
         <div class="button-row">
@@ -345,7 +349,8 @@
                 randomize: document.getElementById('randomize').checked,
                 headless: document.getElementById('headless').checked,
                 loop: document.getElementById('loop').checked,
-                maintainLimit: document.getElementById('maintainLimit').checked
+                maintainLimit: document.getElementById('maintainLimit').checked,
+                refreshSourceDraft: document.getElementById('refreshSourceDraft').checked
             };
 
             try {

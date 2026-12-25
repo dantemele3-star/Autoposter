@@ -67,8 +67,8 @@ npm start
 ```
 
 Choose settings before starting; settings stay locked while a run is active.
-Stop finishes the current item, including any required count maintenance, and
-interrupts the wait before the next post.
+Stop finishes the current item, including any required draft refresh and count
+maintenance, and interrupts the wait before the next post.
 
 ## Scan and select drafts
 
@@ -168,6 +168,13 @@ If publication, sorting, or a required deletion control cannot be confirmed, the
 run pauses with an error. Check Gameflip before restarting after an uncertain
 publication, to avoid posting a duplicate. The pointer is moved out of the header before actions, and
 profile menus and section navigation links are excluded from deletion targets.
+
+## Keep source drafts from auto-deleting
+
+Gameflip normally deletes untouched drafts automatically after 30 days. With **Refresh Source Draft After Posting (Edit → Done)** checked, after a new listing is confirmed in On Sale and before any oldest-listing deletion, the app locates the same source draft it just copied (by its listing ID or copy-link identity, across all Drafts pages) and clicks that row's **Edit** control (`button.tool-edit`). Once the draft editor loads for that exact listing, it clicks **Done** without changing any fields and leaves the resulting listing preview without clicking **List Item**. Gameflip treats an edited draft as active, so the draft's normal automatic deletion is postponed.
+
+If the source draft cannot be found, its Edit control is missing, hidden, disabled, or ambiguous, the editor opens for a different listing or not at all, or Done does not reach the listing preview, the run pauses with an error after the confirmed post. No List Item click or count-maintenance deletion is attempted after that failure. The checkbox is unchecked by default, its value is recorded with the other settings in the log, and Stop still finishes an in-progress refresh for the current item before ending the run. The source draft is never used as a deletion target.
+
 ## Timing and posting limits
 
 The app selects **Not Now** on the "Be the first!" notification prompt, including
@@ -232,7 +239,8 @@ local page fixtures. They cover the checkbox, competing profile/navigation
 menus, multi-page draft scanning, shifted row positions, consecutive posts,
 cached-page responses, failure diagnostics, delayed indexing, On Sale confirmation,
 paced clicks, persistent cooldowns, the 400-submission cap, delayed sorting,
-posting and deletion failures, single-tab actions,
+posting and deletion failures, source-draft Edit/Done refresh and its failure
+safeguards, single-tab actions,
 overlapping runs, stopping, and loop rate limiting. They do not use your login
 profile or create/delete real Gameflip listings. The live site's current markup
 and the Windows desktop interaction still need checking on your PC.

@@ -13,6 +13,7 @@ const budgets = require('../posting-budget');
 const diagnostics = require('../run-log');
 const sessions = require('../chrome-session');
 const preparation = require('../draft-preparation');
+const draftRefresh = require('../draft-refresh');
 
 const OLD = '11111111-1111-4111-8111-111111111111';
 const RECENT = '22222222-2222-4222-8222-222222222222';
@@ -155,13 +156,21 @@ function fixture(url) {
         const number = state.ignorePage ? 1 : Number(url.searchParams.get('page') || 1);
         const ids = pages[number - 1] || [];
         if (!ids.length && !state.blankDraftPage) content += '<p class="empty-state">No drafts found.</p>';
-        content += ids.map(id => state.offSale.includes(id) ? saleRow(id, true) : state.copyWrapper
-            ? `<div data-listing-id="${id}"><a href="/item/source/${id}">Source draft</a>
-                <span class="tool-duplicate"><button onpointerdown="window.pressed=true"
-                    onclick="if(window.pressed) location.href='/listings/${id}/edit'">Copy</button></span></div>`
-            : `<a class="${state.decorativeCopyIcons ? '' : 'tool-duplicate'}" target="_blank" href="${state.sharedCopyLink ? '/listings/copy' : state.queryEditor ? `/listing/edit?id=${id}` : `/listings/${id}/edit` }"
-                ${state.copyRedirect ? `onclick="event.preventDefault(); location.href='${state.copyRedirect}'"`
-                    : state.blockCopy || state.blockCopyId === id ? 'onclick="event.preventDefault()"' : ''}>${state.decorativeCopyIcons ? '<span class="tool-duplicate" aria-hidden="true">Copy</span>' : 'Create a copy in Draft'}</a>`).join('');
+        content += ids.map(id => {
+            if (state.offSale.includes(id)) return saleRow(id, true);
+            const copy = state.copyWrapper
+                ? `<div data-listing-id="${id}"><a href="/item/source/${id}">Source draft</a>
+                    <span class="tool-duplicate"><button onpointerdown="window.pressed=true"
+                        onclick="if(window.pressed) location.href='/listings/${id}/edit'">Copy</button></span></div>`
+                : `<a class="${state.decorativeCopyIcons ? '' : 'tool-duplicate'}" target="_blank" href="${state.sharedCopyLink ? '/listings/copy' : state.queryEditor ? `/listing/edit?id=${id}` : `/listings/${id}/edit` }"
+                    ${state.copyRedirect ? `onclick="event.preventDefault(); location.href='${state.copyRedirect}'"`
+                        : state.blockCopy || state.blockCopyId === id ? 'onclick="event.preventDefault()"' : ''}>${state.decorativeCopyIcons ? '<span class="tool-duplicate" aria-hidden="true">Copy</span>' : 'Create a copy in Draft'}</a>`;
+            if (!state.draftEditControls) return copy;
+            const edit = state.editMissingId === id ? '' : `<button class="btn btn-outline-secondary tool-btn tool-edit" aria-label="Edit" data-bs-original-title="Edit"
+                ${state.editDisabledId === id ? 'disabled' : ''} ${state.editHiddenId === id ? 'style="display:none"' : ''}
+                onclick="${state.blockEditId === id ? '' : `location.href='${state.editRedirect || `/listings/${id}/edit?refresh=1`}'`}"><span class="fa fa-edit" aria-hidden="true"></span></button>`;
+            return `<div class="draft-row" data-listing-id="${id}">${copy}${edit}${state.duplicateEditId === id ? edit : ''}</div>`;
+        }).join('');
         if (state.pager === 'none') {
             content += '<section><button disabled>Next</button></section>';
         } else if (state.pager === 'buttons') {
@@ -337,6 +346,7 @@ function mainProcess({ random = Math.random, skipWaits = false, stateFolder, lau
             ? { launch: async () => { if (launchError) throw launchError; return fakeBrowser; } } : name === './listing-controls' ? testingControls
                 : name === './draft-preparation' ? { prepareDraft: (target, item, options) =>
                     preparation.prepareDraft(target, item, { ...options, retryDelays: [0, 0] }) }
+                    : name === './draft-refresh' ? draftRefresh
                     : name === './chrome-session' ? sessions : name === './drafts' ? drafts : name === './posting-budget' ? budgets
                     : name === './run-log' ? diagnostics : name === './package.json' ? require('../package.json') : require(name),
         process, console, setTimeout: global.setTimeout, AbortController, Math: Object.create(Math, { random: { value: random } }),
@@ -1511,6 +1521,165 @@ test('rejected post never triggers deletion', async () => {
     assert.equal(main.closed(), true);
 });
 
+test('refresh checkbox off leaves the source draft untouched after a post', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: false });
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    assert.equal(state.requests.some(value => value.includes('refresh=1')), false);
+    assert.equal(main.logs.some(message => message.includes('Refreshing source draft')), false);
+    assert.match(main.logs.find(message => message.includes('Settings:')), /"refreshSourceDraft":false/);
+});
+
+test('refresh checkbox on opens Edit then Done on the source draft without posting again', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true });
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    const refreshes = state.requests.filter(value => value.includes('refresh=1'));
+    assert.deepEqual(refreshes.map(value => new URL(value).pathname), [`/listings/${source}/edit`]);
+    assert.equal(state.visits.filter(value => value === `/listings/${source}/preview`).length, 2,
+        'The copy flow and the Edit refresh should each save through Done to the preview.');
+    assert.equal(state.requests.filter(value => value.includes('/fixture/publish')).length, 1);
+    assert.ok(main.logs.some(message => message.includes(`Source draft refreshed without changes: ${source}. Leaving the listing preview without clicking List Item.`)));
+    const published = state.requests.findIndex(value => value.includes('/fixture/publish'));
+    const refreshed = state.requests.findIndex(value => value.includes('refresh=1'));
+    assert.ok(published >= 0 && published < refreshed);
+});
+
+test('refresh runs before deleting the oldest listing when both options are checked', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true, maintainLimit: true });
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    assert.deepEqual(state.deleted, [OLD]);
+    const confirmation = main.logs.findIndex(message => message.includes('Publication confirmed'));
+    const refresh = main.logs.findIndex(message => message.includes('Source draft refreshed without changes'));
+    const deletion = main.logs.findIndex(message => message.includes('Oldest listing Delete confirmation clicked'));
+    assert.ok(confirmation >= 0 && confirmation < refresh && refresh < deletion);
+    assert.ok(state.requests.findIndex(value => value.includes('refresh=1')) <
+        state.requests.findIndex(value => value.includes('/fixture/delist')));
+});
+
+test('refresh finds the source draft by ID after rows move it to another Drafts page', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    state.afterPost = () => { state.draftPages = [[NEXT], [source]]; };
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true });
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    assert.deepEqual(state.requests.filter(value => value.includes('refresh=1')).map(value => new URL(value).pathname),
+        [`/listings/${source}/edit`]);
+    assert.ok(main.logs.some(message => message.includes('Found 1 drafts on page 2.')));
+});
+
+test('Stop requested after publication still refreshes the current source draft before ending', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source, NEXT]];
+    const main = mainProcess();
+    state.afterPost = () => { void main.handlers.get('stop-drafts')(); };
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true });
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    assert.equal(state.requests.filter(value => value.includes('refresh=1')).length, 1);
+    assert.ok(main.logs.some(message => message.includes(`Source draft refreshed without changes: ${source}`)));
+});
+
+test('a missing Edit control pauses after the confirmed post without deleting or reposting', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    state.editMissingId = source;
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true, maintainLimit: true });
+    assert.equal(result.success, false);
+    assert.equal(result.postedCount, 1);
+    assert.match(result.error, /Source draft refresh paused: no enabled Edit \(tool-edit\) control was found/);
+    assert.equal(state.posts, 1);
+    assert.deepEqual(state.deleted, []);
+    assert.equal(state.requests.some(value => value.includes('refresh=1')), false);
+    assert.equal(main.closed(), true);
+});
+
+test('a hidden or disabled Edit control is not clicked for the source draft', async () => {
+    for (const option of ['editHiddenId', 'editDisabledId']) {
+        const source = sourceId(0x90000000);
+        state = { listings: [RECENT, OLD], visits: [], requests: [], deleted: [], published: [], posts: 0, drafts: 1,
+            offSale: [], delistedIds: [], draftEditControls: true, draftPages: [[source]], [option]: source };
+        const main = mainProcess();
+        const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true, maintainLimit: true });
+        assert.equal(result.success, false, option);
+        assert.equal(result.postedCount, 1, option);
+        assert.match(result.error, /no enabled Edit \(tool-edit\) control was found/, option);
+        assert.equal(state.posts, 1, option);
+        assert.deepEqual(state.deleted, [], option);
+        assert.equal(state.requests.some(value => value.includes('refresh=1')), false, option);
+    }
+});
+
+test('refresh refuses an editor for a different listing before clicking Done', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    state.editRedirect = `/listings/${NEXT}/edit`;
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true, maintainLimit: true });
+    assert.equal(result.success, false);
+    assert.equal(result.postedCount, 1);
+    assert.match(result.error, /The editor opened for listing .*not the selected source draft/);
+    assert.equal(state.posts, 1);
+    assert.deepEqual(state.deleted, []);
+    assert.equal(state.visits.includes(`/listings/${NEXT}/preview`), false, 'Done must not be clicked in the wrong editor.');
+});
+
+test('refresh pauses when multiple Edit controls belong to the same source draft', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    state.duplicateEditId = source;
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true, maintainLimit: true });
+    assert.equal(result.success, false);
+    assert.equal(result.postedCount, 1);
+    assert.match(result.error, /Multiple enabled Edit \(tool-edit\) controls belong to the selected draft/);
+    assert.equal(state.posts, 1);
+    assert.deepEqual(state.deleted, []);
+    assert.equal(state.requests.some(value => value.includes('refresh=1')), false);
+});
+
+test('an ignored Edit click pauses without clicking Done or deleting', async () => {
+    const source = sourceId(0x90000000);
+    state.draftEditControls = true;
+    state.draftPages = [[source]];
+    state.blockEditId = source;
+    const main = mainProcess();
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, { refreshSourceDraft: true, maintainLimit: true });
+    assert.equal(result.success, false);
+    assert.equal(result.postedCount, 1);
+    assert.match(result.error, /Timed out waiting for the draft editor after clicking Edit/);
+    assert.equal(state.posts, 1);
+    assert.deepEqual(state.deleted, []);
+    assert.equal(state.visits.filter(value => value === `/listings/${source}/preview`).length, 1,
+        'Done must not be clicked while the browser is still on Drafts.');
+});
+
 test('maintenance failure stops further posts and retains the confirmed count', async () => {
     state.drafts = 2;
     state.rejectDelist = true;
@@ -1590,9 +1759,12 @@ test('the GUI captures the checkbox and locks settings until posting finishes', 
         }});
     });
     await page.setContent(fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8'));
+    assert.equal(await page.$eval('#refreshSourceDraft', el => el.checked), false);
     await page.click('#maintainLimit');
+    await page.click('#refreshSourceDraft');
     await page.click('#startBtn');
     assert.equal(await page.evaluate(() => window.calls[0].config.maintainLimit), true);
+    assert.equal(await page.evaluate(() => window.calls[0].config.refreshSourceDraft), true);
     assert.equal(await page.$$eval('.settings-grid input', els => els.every(el => el.disabled)), true);
     await page.click('#stopBtn');
     assert.equal(await page.evaluate(() => window.calls.at(-1).channel), 'stop-drafts');

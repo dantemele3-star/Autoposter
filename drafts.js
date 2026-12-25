@@ -237,4 +237,33 @@ async function findDraft(page, key, log = () => {}) {
     } finally { await page.setCacheEnabled(true); }
 }
 
-module.exports = { scanDrafts, openDraft, findDraft };
+// Resolve the Edit control (button.tool-edit) owned by one exact draft row.
+// Returns null when that control is not ready; throws when ownership is ambiguous.
+async function findDraftEdit(page, key) {
+    const buttons = await page.$$('.tool-edit');
+    let match = null, matches = 0;
+    try {
+        for (const button of buttons) {
+            const usable = await button.evaluate(el => {
+                const visible = el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' &&
+                    !el.closest('[aria-hidden="true"]');
+                return visible && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+                    !el.closest('header, nav, .navbar, [role="navigation"], .dropdown-menu, [role="menu"]');
+            });
+            if (!usable) continue;
+            const [row] = await page.evaluate(draftRows, button);
+            if (row?.key === key) { matches++; match = button; }
+        }
+        if (matches > 1) {
+            throw new Error(`Multiple enabled Edit (tool-edit) controls belong to the selected draft ${key}; refreshing paused.`);
+        }
+        if (matches === 1) return match;
+    } finally {
+        for (const button of buttons) {
+            if (button !== match || matches !== 1) await button.dispose().catch(() => {});
+        }
+    }
+    return null;
+}
+
+module.exports = { scanDrafts, openDraft, findDraft, findDraftEdit, draftRows };

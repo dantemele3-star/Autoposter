@@ -10,6 +10,7 @@ const {
 } = require('./listing-controls');
 const { scanDrafts } = require('./drafts');
 const { prepareDraft } = require('./draft-preparation');
+const { refreshSourceDraft } = require('./draft-refresh');
 const { PostingBudget, DAILY_LIMIT } = require('./posting-budget');
 const { RunLog, redact } = require('./run-log');
 const { version } = require('./package.json');
@@ -191,6 +192,10 @@ async function processDrafts(run, config, budget) {
                 const publishedId = await waitForPublished(page, publication, { log });
                 postedCount++;
                 log('✅ Publication confirmed.');
+                if (config.refreshSourceDraft) {
+                    run.step('Refreshing the source draft with Edit then Done');
+                    await refreshSourceDraft(page, item.key, log);
+                }
                 if (config.maintainLimit) {
                     if (!publishedId) throw new Error('Publication succeeded, but its ID could not be identified. Count maintenance paused; nothing was deleted.');
                     run.step('Deleting the oldest On Sale listing');
@@ -241,7 +246,7 @@ ipcMain.handle('process-drafts', async (event, config = {}) => {
     activeRunLog = run;
     try {
         run.write(`Autoposter v${version}; Node ${process.versions.node}; ${process.platform}.`);
-        run.write(`Settings: ${JSON.stringify({ headless: !!config.headless, randomize: !!config.randomize, loop: !!config.loop, maintainLimit: !!config.maintainLimit })}`);
+        run.write(`Settings: ${JSON.stringify({ headless: !!config.headless, randomize: !!config.randomize, loop: !!config.loop, maintainLimit: !!config.maintainLimit, refreshSourceDraft: !!config.refreshSourceDraft })}`);
         run.write(`Diagnostic log: ${run.file}`);
         const budget = new PostingBudget(path.join(app.getPath('userData'), 'posting-history.json'), { now: () => Date.now() });
         do {
