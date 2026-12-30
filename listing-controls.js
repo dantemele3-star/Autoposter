@@ -582,13 +582,111 @@ async function capturePublication(page) {
     return { id: listingId(page.url()) || (ids.length === 1 ? ids[0] : null), before: snapshot.before };
 }
 
+const SALE_STABLE_MS = 1000;
+const SALE_PENDING_GRACE_MS = 3000;
+
+// Runs inside Chrome. Read only rendered On Sale state. Pending network work is
+// checked separately so one slow listing-data request cannot hide ready rows.
+function onSaleReadiness() {
+    const content = el => !el.closest('header, nav, .navbar, [role="navigation"], .dropdown-menu');
+    const visibleContent = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && content(el);
+    const root = document.querySelector('.listings-container, main') || document.body;
+    const busySelector = '[aria-busy="true"], [role="progressbar"], .loading, .spinner, .loading-spinner';
+    const busy = [root, ...root.querySelectorAll(busySelector)].some(el => el.matches(busySelector) &&
+        el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && content(el));
+    const empty = [...root.querySelectorAll('p, h1, h2, h3, [role="status"], .empty-state')].some(el => visibleContent(el) &&
+        /^(?:no (?:active |on[- ]sale )?(?:listings?|items?)(?: (?:found|available|yet|to display|to show))?|you (?:have no|don't have any|do not have any|haven't created any|have not created any) (?:active )?(?:listings?|items?))[.!]?$/i
+            .test((el.innerText || '').trim()));
+    const error = [...root.querySelectorAll('.alert-danger, .alert-error, [role="alert"]')].find(el => visibleContent(el) &&
+        /(?:unable|failed|could not) to load|error loading/i.test(el.innerText || ''));
+    const links = [...document.querySelectorAll('a[href]')].filter(visibleContent).map(el => el.href);
+    return { loading: document.readyState === 'loading', complete: document.readyState === 'complete', busy, empty,
+        error: error ? 'Gameflip reported that its On Sale listings could not be loaded.' : null, links };
+}
+
+function onSaleIdsFromLinks(links) {
+    return [...new Set(links.map(href => {
+        const id = listingId(href);
+        if (!id) return null;
+        try { return /\/(?:item|listings?)\//.test(new URL(href).pathname) ? id : null; }
+        catch { return null; }
+    }).filter(Boolean))];
+}
+
+// Wait for the requested On Sale page to show stable, identifiable rows (or a
+// confirmed empty page). A listing-data request that stays pending is given a
+// short grace period, then the already-stable rendered rows are accepted.
+async function waitForOnSaleListingIds(page, ordinal, { timeoutMs = page.getDefaultTimeout() || 30000 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    let previous, stableSince = 0, pendingSince = 0, signals, ids = [], pending = [], lastContextError, pageError;
+    do {
+        try {
+            await dismissPopup(page);
+            const current = new URL(page.url());
+            if (current.pathname.replace(/\/$/, '') !== '/listings/onsale' ||
+                Number(current.searchParams.get('page') || 1) !== ordinal) {
+                return { ids: [], empty: false, leftPage: true };
+            }
+            signals = await page.evaluate(onSaleReadiness);
+            pageError = signals.error || null;
+            pending = await pendingListingRequests(page);
+            ids = onSaleIdsFromLinks(signals.links);
+            const hasRows = ids.length > 0;
+            const canBeEmpty = signals.empty || (signals.complete && !pending.length);
+            const ready = !signals.loading && !signals.busy && (hasRows || canBeEmpty);
+            const signature = JSON.stringify([current.pathname, current.searchParams.get('page'), ids, Boolean(signals.empty)]);
+            if (!ready || pageError) {
+                previous = undefined;
+                stableSince = 0;
+                pendingSince = 0;
+            } else if (signature !== previous) {
+                previous = signature;
+                stableSince = Date.now();
+                pendingSince = 0;
+            } else if (Date.now() - stableSince >= SALE_STABLE_MS) {
+                if (!pending.length) return { ids, empty: Boolean(signals.empty), leftPage: false };
+                if (!pendingSince) pendingSince = Date.now();
+                if (Date.now() - pendingSince >= SALE_PENDING_GRACE_MS) {
+                    return { ids, empty: Boolean(signals.empty), leftPage: false, pending };
+                }
+            }
+        } catch (error) {
+            if (page.isClosed() || !changingContext(error)) throw error;
+            previous = undefined;
+            stableSince = 0;
+            pendingSince = 0;
+            lastContextError = error;
+        }
+        await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+    } while (Date.now() < deadline);
+    if (lastContextError && !signals) throw lastContextError;
+    const error = new Error(`On Sale page ${ordinal} did not become ready before the loading timeout: ` +
+        `${ids.length} listings; loading=${Boolean(signals?.loading || signals?.busy)}; ` +
+        `listing-data requests=${pending.length}${pending.length ? ` (${pending.join(', ')})` : ''}` +
+        `${pageError ? `; ${pageError}` : ''}.`);
+    error.name = 'TimeoutError';
+    throw error;
+}
+
 async function findPostedOnSale(page, id, deadline) {
     const seen = new Set();
     for (let number = 1; ; number++) {
         if (Date.now() >= deadline) return false;
-        const response = await navigate(page, `${ON_SALE}?page=${number}&limit=50`, { timeoutMs: deadline - Date.now() });
+        const timeoutMs = () => Math.max(1, Math.min(page.getDefaultTimeout() || 30000, deadline - Date.now()));
+        let response = await navigate(page, `${ON_SALE}?page=${number}&limit=50`, { waitForIdle: false, timeoutMs: deadline - Date.now() });
         if (!usablePageResponse(response) || new URL(page.url()).pathname.replace(/\/$/, '') !== '/listings/onsale') return false;
-        const ids = [...new Set((await activeListingLinks(page)).map(listingId))];
+        let result = await waitForOnSaleListingIds(page, number, { timeoutMs: timeoutMs() });
+        if (response?.status() === 304 && result.leftPage) return false;
+        if (response?.status() === 304 && !result.ids.length && !result.empty) {
+            await page.setCacheEnabled(false);
+            try {
+                response = await navigate(page, `${ON_SALE}?page=${number}&limit=50`, { waitForIdle: false, timeoutMs: deadline - Date.now() });
+                if (!usablePageResponse(response) || new URL(page.url()).pathname.replace(/\/$/, '') !== '/listings/onsale') return false;
+                result = await waitForOnSaleListingIds(page, number, { timeoutMs: timeoutMs() });
+            } finally { await page.setCacheEnabled(true); }
+        }
+        if (result.leftPage) return false;
+        const ids = result.ids;
         if (ids.includes(id)) return Date.now() < deadline;
         const signature = JSON.stringify(ids);
         if (ids.length < 50 || seen.has(signature) || Date.now() >= deadline) return false;

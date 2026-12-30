@@ -194,23 +194,31 @@ Each navigation or click gets a fresh random delay of 2–4 seconds after the
 previous action completes. Time already spent waiting for the page counts toward
 that delay; page readiness can make the gap longer. This timing variance is
 always enabled and is separate from randomizing the draft order. Controls must
-also be ready before they are clicked. After
-List Item, the app allows a 90-second confirmation window and checks On Sale by
-the copied listing's ID, including subsequent pages. A List Item button on the
-On Sale page does not prevent confirmation. Verification only reads pages; it
-does not click List Item again.
+also be ready before they are clicked. Under slow site responses, pages and
+editor controls are allowed up to 60 seconds to become ready. After List Item,
+the app allows a 180-second confirmation window and checks On Sale by the copied
+listing's ID, including subsequent pages. A List Item button on the On Sale page
+does not prevent confirmation. Verification only reads pages; it does not click
+List Item again.
 
 When the copied ID is already known, an unchanged preview gets a short grace
 period (at most five seconds) for late prompts, then verification starts in On
-Sale. Navigation and retries share the original confirmation window. Facebook's
+Sale. Navigation and retries share the original confirmation window. On Sale
+verification confirms the On Sale path and requested page number, waits for
+loading indicators to clear and identifiable rows to stay stable for a full
+second, and then checks the listing IDs. If a listing-data request is still
+pending after the rows are stable, the app gives it a short grace period (up to
+three seconds) and then reads the rendered rows instead of letting one slow
+background request block the whole confirmation window. A listing-data error or
+unfinished loading state is not accepted as an empty page. Facebook's
 `facebook.com/tr/` tracking pixel is excluded from readiness waits, including
 when it is a pending iframe Document or redirects to another pixel endpoint.
-Gameflip data and non-tracking documents
-still have to settle before deletion. A verification failure keeps its recorded
-submission and reports the uncertain outcome without submitting again.
+Before deletion, Gameflip data and non-tracking documents still have to settle.
+A verification failure keeps its recorded submission and reports the uncertain
+outcome without submitting again.
 
 After a submission and its verification or count maintenance finish, the app
-chooses a fresh random cooldown of 220–230 seconds. The log shows the actual
+chooses a fresh random cooldown of 200–210 seconds. The log shows the actual
 remaining wait. Stop, restart, and continuous loops preserve the saved deadline
 without rerolling it. Existing saved cooldowns are honored. A single-instance lock
 prevents a second copy of the app running at the same time.
@@ -239,8 +247,9 @@ local page fixtures. They cover the checkbox, competing profile/navigation
 menus, multi-page draft scanning, shifted row positions, consecutive posts,
 cached-page responses, failure diagnostics, delayed indexing, On Sale confirmation,
 paced clicks, persistent cooldowns, the 400-submission cap, delayed sorting,
-posting and deletion failures, source-draft Edit/Done refresh and its failure
-safeguards, single-tab actions,
+posting and deletion failures, slow or stuck On Sale listing requests during
+confirmation, source-draft Edit/Done refresh and its failure safeguards,
+single-tab actions,
 overlapping runs, stopping, and loop rate limiting. They do not use your login
 profile or create/delete real Gameflip listings. The live site's current markup
 and the Windows desktop interaction still need checking on your PC.

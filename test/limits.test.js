@@ -15,7 +15,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 const budget = () => new PostingBudget(file, { now: () => clock, random: () => 0 });
 
-test('the 220-second cooldown survives restarts and releases at the exact boundary', () => {
+test('the 200-second cooldown survives restarts and releases at the exact boundary', () => {
     assert.equal(budget().reserve(), 1);
     clock += 12000;
     budget().finishAttempt();
@@ -38,7 +38,7 @@ test('an interrupted confirmation retains its submission and conservative cooldo
 test('completed attempts sample new cooldowns at the minimum, midpoint and maximum', () => {
     const samples = [0, 0.5, 1 - Number.EPSILON];
     const posting = new PostingBudget(file, { now: () => clock, random: () => samples.shift() });
-    for (const expected of [220000, 225000, 230000]) {
+    for (const expected of [200000, 205000, 210000]) {
         posting.reserve();
         clock += 12000;
         posting.finishAttempt();
@@ -55,9 +55,9 @@ test('a randomized cooldown survives repeated checks and restart without rerolli
     posting.finishAttempt();
     const saved = fs.readFileSync(file, 'utf8');
     const restored = new PostingBudget(file, { now: () => clock, random: () => { throw new Error('Unexpected reroll'); } });
-    assert.equal(restored.status().waitMs, 225000);
-    assert.equal(restored.status().waitMs, 225000);
-    clock += 224999;
+    assert.equal(restored.status().waitMs, 205000);
+    assert.equal(restored.status().waitMs, 205000);
+    clock += 204999;
     assert.equal(restored.status().waitMs, 1);
     assert.throws(() => restored.reserve(), /interval has not elapsed/);
     assert.equal(fs.readFileSync(file, 'utf8'), saved);

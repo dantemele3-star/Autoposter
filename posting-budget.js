@@ -1,11 +1,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const POST_INTERVAL_MS = 220000;
-const MAX_POST_INTERVAL_MS = 230000;
+const POST_INTERVAL_MS = 200000;
+const MAX_POST_INTERVAL_MS = 210000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAILY_LIMIT = 400;
-const CONFIRMATION_TIMEOUT_MS = 90000;
+const CONFIRMATION_TIMEOUT_MS = 180000;
 
 class PostingBudget {
     constructor(file, { now = Date.now, random = Math.random } = {}) {
@@ -44,7 +44,7 @@ class PostingBudget {
         const now = this.now();
         const state = this.load(now);
         const status = this.check(state, now);
-        if (status.waitMs > 0) throw new Error(`The saved posting interval has not elapsed (${Math.ceil(status.waitMs / 1000)} seconds remain; 220-second minimum).`);
+        if (status.waitMs > 0) throw new Error(`The saved posting interval has not elapsed (${Math.ceil(status.waitMs / 1000)} seconds remain; ${POST_INTERVAL_MS / 1000}-second minimum).`);
         state.submissions.push(now);
         // A crash during confirmation must not permit an immediate restart.
         state.cooldownUntil = now + CONFIRMATION_TIMEOUT_MS + MAX_POST_INTERVAL_MS;

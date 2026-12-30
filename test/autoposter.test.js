@@ -69,6 +69,9 @@ beforeEach(async () => {
                 if (!/closed|No resource|Invalid InterceptionId/i.test(error.message)) throw error;
             }
             return;
+        } else if (url.pathname === '/api/v1/listing') {
+            if (state.staleSaleListingFetch) return;
+            body = '{}';
         } else if (url.pathname === '/fixture/background') {
             // Polling keeps the draft document busy. Individual responses still
             // complete, so leaving that document can drain the outstanding work.
@@ -257,6 +260,18 @@ function fixture(url) {
                 document.querySelector('#rows').innerHTML = ids.map(id => saleRows[id]).join('');
             }
         </script>`;
+        if (state.saleRowsDelay) content += `<script>
+            const saleRowsRegion = document.querySelector('.listings-container');
+            const saleRowsContainer = document.querySelector('#rows');
+            const savedSaleRows = saleRowsContainer.innerHTML;
+            saleRowsContainer.innerHTML = '';
+            saleRowsRegion.setAttribute('aria-busy', 'true');
+            setTimeout(() => {
+                saleRowsContainer.innerHTML = savedSaleRows;
+                saleRowsRegion.setAttribute('aria-busy', 'false');
+            }, ${state.saleRowsDelay});
+        </script>`;
+        if (state.staleSaleListingFetch) content += `<script>fetch('https://production-gameflip.fingershock.com/api/v1/listing').catch(() => {})</script>`;
         if (state.salePopup) content += notificationPrompt("fetch('/fixture/decline'); this.closest('.notification-prompt').remove()");
         if (state.backgroundOnSaleTraffic) content += backgroundPolling;
     } else if (id) {
@@ -1267,6 +1282,38 @@ test('rechecks delayed On Sale indexing without posting the listing twice', asyn
     assert.deepEqual(state.deleted, []);
 });
 
+test('On Sale verification reads stable rendered rows instead of hanging on a stuck listing-data request', async () => {
+    state.publishToOnSale = true;
+    state.staleSaleListingFetch = true;
+    // The stuck fetch mirrors the production log failure: an unfinished
+    // production-gameflip.fingershock.com/api/v1/listing Fetch request.
+    page.setDefaultTimeout(6000);
+    const main = mainProcess({ publicationTimeoutMs: 12000 });
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, {});
+    assert.equal(result.success, true, JSON.stringify({ result, logs: main.logs.slice(-12) }));
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    assert.ok(state.requests.some(value => new URL(value).pathname === '/api/v1/listing'));
+    assert.equal(main.logs.some(message => message.includes('could not be verified in On Sale')), false);
+});
+
+test('On Sale verification ignores a delayed row list until its loading state clears', async () => {
+    state.publishToOnSale = true;
+    state.saleRowsDelay = 1400;
+    // Even with a short confirmation window, the busy On Sale page is not
+    // accepted empty before its rows appear.
+    page.setDefaultTimeout(4000);
+    const main = mainProcess({ publicationTimeoutMs: 6000 });
+    const result = await main.handlers.get('process-drafts')({ sender: {} }, {});
+    assert.equal(result.success, true, JSON.stringify({ result, logs: main.logs.slice(-12) }));
+    assert.equal(result.postedCount, 1);
+    assert.equal(state.posts, 1);
+    assert.ok(state.requests.some(value => {
+        const url = new URL(value);
+        return url.pathname === '/listings/onsale' && url.searchParams.get('page') === '1';
+    }));
+});
+
 test('a submitted listing left on the preview is verified read-only after the UI wait', async () => {
     state.stayPreview = true;
     const main = mainProcess();
@@ -1431,7 +1478,7 @@ test('restarting after one post preserves the cooldown before any new website ac
     const second = mainProcess({ stateFolder: first.stateFolder });
     const run = second.handlers.get('process-drafts')({ sender: {} }, {});
     await new Promise(resolve => setTimeout(resolve, 20));
-    assert.ok(second.logs.some(message => message.includes('randomized between 220 and 230 seconds')));
+    assert.ok(second.logs.some(message => message.includes('randomized between 200 and 210 seconds')));
     assert.equal(state.requests.length, requestCount);
     await second.handlers.get('stop-drafts')();
     assert.equal((await run).postedCount, 0);
@@ -1742,7 +1789,7 @@ test('a one-draft continuous loop still waits for the posting rate limit', async
     assert.equal(result.success, true, result.error);
     assert.equal(result.postedCount, 1);
     assert.equal(state.posts, 1);
-    assert.ok(main.logs.some(message => message.includes('randomized between 220 and 230 seconds')));
+    assert.ok(main.logs.some(message => message.includes('randomized between 200 and 210 seconds')));
 });
 
 test('the GUI captures the checkbox and locks settings until posting finishes', async () => {

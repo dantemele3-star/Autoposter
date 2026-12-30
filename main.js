@@ -11,7 +11,7 @@ const {
 const { scanDrafts } = require('./drafts');
 const { prepareDraft } = require('./draft-preparation');
 const { refreshSourceDraft } = require('./draft-refresh');
-const { PostingBudget, DAILY_LIMIT } = require('./posting-budget');
+const { PostingBudget, DAILY_LIMIT, POST_INTERVAL_MS, MAX_POST_INTERVAL_MS, CONFIRMATION_TIMEOUT_MS } = require('./posting-budget');
 const { RunLog, redact } = require('./run-log');
 const { version } = require('./package.json');
 const { launchSession } = require('./chrome-session');
@@ -53,7 +53,7 @@ async function waitForPostingSlot(run, budget) {
     const { waitMs } = budget.status();
     if (waitMs > 0 && !shouldStop) {
         run.step('Waiting for the posting interval');
-        run.write(`⏳ Rate Limit Protection: ${Math.ceil(waitMs / 1000)}s remain in the saved posting cooldown (normally randomized between 220 and 230 seconds)...`);
+        run.write(`⏳ Rate Limit Protection: ${Math.ceil(waitMs / 1000)}s remain in the saved posting cooldown (normally randomized between ${POST_INTERVAL_MS / 1000} and ${MAX_POST_INTERVAL_MS / 1000} seconds)...`);
         await waitBetweenPosts(waitMs);
     }
     return !shouldStop;
@@ -104,7 +104,7 @@ async function processDrafts(run, config, budget) {
         page = pages.length > 0 ? pages[0] : await browser.newPage();
         run.attach(page, browser);
 
-        page.setDefaultTimeout(30000);
+        page.setDefaultTimeout(60000);
 
         log("\n--- 👻 GHOST SESSION STARTED ---");
         log(`Mode: ${config.headless ? 'Headless (Hidden)' : 'Headed (Visible)'}`);
@@ -175,7 +175,7 @@ async function processDrafts(run, config, budget) {
             let publication;
             let recorded = false;
             try {
-                run.step('Submitting the listing (confirmation can take up to 90 seconds)');
+                run.step(`Submitting the listing (confirmation can take up to ${CONFIRMATION_TIMEOUT_MS / 1000} seconds)`);
                 try {
                     await clickControl(page, 'list', { beforeClick: async () => {
                         publication = await capturePublication(page);
